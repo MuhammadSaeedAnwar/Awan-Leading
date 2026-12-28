@@ -1,0 +1,61 @@
+name: CI
+'on':
+  push:
+    branches:
+    - master
+  pull_request: {}
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - name: Install locked dependencies
+      run: |
+        npm ci --no-audit --ignore-scripts
+    - name: Lint
+      run: |
+        npm run lint
+    - name: Start isolated Supabase and apply project migrations
+      run: |
+        npx --yes supabase@3.8.0 init --yes
+        npx --yes supabase@3.8.0 start
+        npx --yes supabase@3.8.0 status -o env | grep -E '^(ANON_KEY|API_URL|PUBLISHABLE_KEY)=' > "$RUNNER_TEMP/local.env"
+    - name: Exercise signup, login, profile permissions and logout
+      run: node --env-file="$RUNNER_TEMP/local.env" tests/auth.mjs
+    - name: Build against local Supabase
+      run: |
+        source "$RUNNER_TEMP/local.env"
+        export NEXT_PUBLIC_SUPABASE_URL="$API_URL"
+        export NEXT_PUBLIC_SUPABASE_ANON_KEY="${ANON_KEY:-$PUBLISHABLE_KEY}"
+        npm run build
+        test -s .next/BUILD_ID
+  npm-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - name: Audit lockfile
+      run: |
+        npm audit --audit-level=moderate
